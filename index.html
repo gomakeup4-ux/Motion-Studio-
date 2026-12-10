@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motion Studio — Reel Transitions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#16120f; --panel:#221c18; --line:#3a302a; --ink:#f3ebe3; --muted:#a8998c; --accent:#d9825b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px Inter, system-ui, sans-serif; }
+  header { padding:12px 18px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns:minmax(260px,420px) 1fr; gap:18px; padding:18px; }
+  @media (max-width:860px){ main { grid-template-columns:1fr; } }
+  .stage { position:sticky; top:12px; align-self:start; }
+  canvas#out { width:100%; aspect-ratio:9/16; background:#000; border-radius:12px; display:block; }
+  .controls { display:flex; gap:8px; margin-top:10px; align-items:center; flex-wrap:wrap; }
+  input[type=range]{ flex:1; accent-color:var(--accent); }
+  button, .file { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:7px 11px; cursor:pointer; font:inherit; }
+  button:hover, .file:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#1b120d; font-weight:600; }
+  .file input { display:none; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+  section h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  .fx { display:flex; flex-wrap:wrap; gap:6px; }
+  .fx button { font-size:13px; }
+  textarea, input[type=text], input[type=number], select { width:100%; background:#14100d; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  textarea { min-height:70px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { padding:4px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  td input, td select { padding:3px 5px; }
+  td.n input { width:70px; }
+  .muted { color:var(--muted); font-size:12px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .tl { position:relative; height:40px; background:#14100d; border-radius:6px; margin-top:8px; overflow:hidden; cursor:pointer; }
+  .tl .c { position:absolute; height:8px; border-radius:3px; opacity:.85; }
+  .tl .ph { position:absolute; top:0; bottom:0; width:2px; background:#fff; }
+  #status { font-size:12px; color:var(--muted); }
+  kbd { background:#14100d; border:1px solid var(--line); border-radius:4px; padding:0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Motion Studio · Reel Transitions</h1>
+  <label class="file">Load video<input id="file" type="file" accept="video/*"></label>
+  <label class="file">Card images<input id="cardFiles" type="file" accept="image/*" multiple></label>
+  <button id="demo">Auto-build reel look</button>
+  <button id="saveP">Save project</button>
+  <label class="file">Open project<input id="loadP" type="file" accept="application/json"></label>
+  <button id="export" class="primary">Export video</button>
+  <span id="status">Load a vertical video to start.</span>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="out" width="1080" height="1920"></canvas>
+    <div class="controls">
+      <button id="play">▶︎ Play</button>
+      <input id="seek" type="range" min="0" max="1000" value="0">
+      <span id="time" class="muted">0.00s</span>
+    </div>
+    <div class="tl" id="tl"><div class="ph" id="ph"></div></div>
+    <p class="muted">Click an effect to drop it at the playhead. <kbd>Space</kbd> play/pause.</p>
+  </div>
+  <div>
+    <section>
+      <h2>Transitions &amp; effects</h2>
+      <div class="fx" id="fxButtons"></div>
+    </section>
+    <section>
+      <h2>Word-by-word captions</h2>
+      <textarea id="script" placeholder="Type or paste what you say, e.g.  Okay I literally only just learned this"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="tapTime">Tap-time words</button>
+        <button id="spread">Spread evenly over clip</button>
+        <button id="clearCaps">Clear captions</button>
+        <span class="muted" id="tapHint"></span>
+      </div>
+      <p class="muted">Tap-time: the video plays and you press <kbd>T</kbd> each time you say the next word.</p>
+    </section>
+    <section>
+      <h2>Timeline cues</h2>
+      <table><thead><tr><th>Effect</th><th>Start</th><th>End</th><th>Option</th><th></th></tr></thead><tbody id="cues"></tbody></table>
+    </section>
+  </div>
+</main>
+<video id="vid" playsinline crossorigin="anonymous" style="display:none"></video>
+
+<script type="module">
+// ---------- constants ----------
+const W = 1080, H = 1920;
+const INK = '#3b2a24', CREAM = '#f7efe6';
+const FX = {
+  zoom:      { label:'Punch-in zoom', dur:1.2, color:'#e7b35a', opt:{ type:'number', def:1.35, step:0.05 } },
+  caption:   { label:'Caption word',  dur:0.4, color:'#ffffff', opt:{ type:'text', def:'word' } },
+  sticker:   { label:'Doodle sticker',dur:1.5, color:'#f0a8b8', opt:{ type:'select', def:'bulb', choices:[] } },
+  bw:        { label:'Black & white', dur:1.5, color:'#999999', opt:null },
+  bgcolor:   { label:'Background colour swap', dur:1.0, color:'#c4708a', opt:{ type:'color', def:'#d9708a' } },
+  orbit:     { label:'Cards orbit head', dur:3.0, color:'#7fb2d9', opt:null },
+  filmstrip: { label:'Filmstrip scroll', dur:3.0, color:'#7fd9b0', opt:null },
+  scatter:   { label:'Doodle scatter', dur:4.0, color:'#d9825b', opt:{ type:'number', def:90, step:10 } },
+  bubble:    { label:'Speech bubble', dur:2.0, color:'#ffe08a', opt:{ type:'text', def:'doodle' } },
+  tap:       { label:'Finger-tap ripples', dur:0.8, color:'#a0e0ff', opt:null },
+  window:    { label:'Typing window', dur:4.0, color:'#bfa6ff', opt:{ type:'text', def:'I want you to learn these transitions' } },
+};
+
+// ---------- doodles (unit box -1..1) ----------
+const DOODLES = {
+  bulb(c){ c.beginPath(); c.arc(0,-0.25,0.55,Math.PI*0.8,Math.PI*2.2); c.lineTo(0.25,0.45); c.lineTo(-0.25,0.45); c.closePath(); fs(c);
+    line(c,[[-0.25,0.6],[0.25,0.6]]); line(c,[[-0.18,0.75],[0.18,0.75]]); line(c,[[-0.15,0.4],[-0.1,0],[0,0.1],[0.1,0],[0.15,0.4]]); },
+  heart(c){ c.beginPath(); c.moveTo(0,0.7); c.bezierCurveTo(-1,0,-0.7,-0.8,0,-0.35); c.bezierCurveTo(0.7,-0.8,1,0,0,0.7); fs(c); },
+  star(c){ c.beginPath(); for(let i=0;i<10;i++){ const r=i%2?0.38:0.85, a=-Math.PI/2+i*Math.PI/5; c.lineTo(Math.cos(a)*r,Math.sin(a)*r);} c.closePath(); fs(c); },
+  play(c){ rr(c,-0.85,-0.6,1.7,1.2,0.3); c.fillStyle='#b86a4b'; c.fill(); c.stroke();
+    c.beginPath(); c.moveTo(-0.25,-0.32); c.lineTo(0.38,0); c.lineTo(-0.25,0.32); c.closePath(); c.fillStyle=CREAM; c.fill(); c.stroke(); },
+  picture(c){ rr(c,-0.8,-0.65,1.6,1.3,0.08); fs(c); rr(c,-0.62,-0.48,1.24,0.96,0.04); c.stroke();
+    line(c,[[-0.62,0.4],[-0.2,-0.1],[0.1,0.2],[0.3,0],[0.62,0.35]]); c.beginPath(); c.arc(0.3,-0.25,0.1,0,7); c.stroke(); },
+  leaf(c){ line(c,[[0,0.9],[0,-0.8]]); for(let i=0;i<4;i++){ const y=0.5-i*0.38, s=0.55-i*0.08;
+    for(const d of [-1,1]){ c.beginPath(); c.moveTo(0,y); c.quadraticCurveTo(d*s,y-0.05,d*s*0.9,y-0.4); c.quadraticCurveTo(d*s*0.2,y-0.35,0,y); fs(c);} } },
+  cursor(c){ c.beginPath(); c.moveTo(-0.5,-0.8); c.lineTo(-0.5,0.55); c.lineTo(-0.15,0.25); c.lineTo(0.1,0.8); c.lineTo(0.3,0.7); c.lineTo(0.05,0.15); c.lineTo(0.5,0.15); c.closePath(); fs(c); },
+  rainbow(c){ for(let i=0;i<4;i++){ const r=0.9-i*0.18; c.beginPath(); c.arc(0,0.45,r,Math.PI,0); c.lineWidth=0.14; c.strokeStyle=['#e8b9a8','#f4d9c8','#e8b9a8','#f4d9c8'][i]; c.stroke(); }
+    c.lineWidth=0.05; c.strokeStyle=INK; c.beginPath(); c.arc(0,0.45,0.97,Math.PI,0); c.stroke(); c.beginPath(); c.arc(0,0.45,0.28,Math.PI,0); c.stroke(); },
+  question(c){ c.lineWidth=0.18; c.strokeStyle=CREAM; qpath(c); c.stroke(); c.lineWidth=0.05; c.strokeStyle=INK; qpath(c); c.stroke();
+    c.beginPath(); c.arc(0,0.72,0.1,0,7); fs(c); },
+  sparkle(c){ c.beginPath(); for(let i=0;i<8;i++){ const r=i%2?0.18:0.9, a=i*Math.PI/4; c.lineTo(Math.cos(a)*r,Math.sin(a)*r);} c.closePath(); fs(c); },
+  brain(c){ c.beginPath(); const pts=[[-0.7,0.1],[-0.75,-0.3],[-0.45,-0.65],[0,-0.7],[0.45,-0.65],[0.75,-0.3],[0.7,0.1],[0.45,0.45],[0,0.5],[-0.45,0.45]];
+    pts.forEach((p,i)=>{ const q=pts[(i+1)%pts.length]; if(!i) c.moveTo(...p); c.quadraticCurveTo(p[0]*1.25,p[1]*1.25,q[0],q[1]); }); fs(c);
+    line(c,[[0,-0.7],[0,0.5]]); line(c,[[-0.5,-0.3],[-0.25,-0.15],[-0.45,0.1]]); line(c,[[0.5,-0.3],[0.25,-0.15],[0.45,0.1]]); line(c,[[-0.15,0.5],[-0.2,0.85],[0.2,0.85],[0.15,0.5]]); },
+  link(c){ for(const d of [-1,1]){ rr(c,d*0.32-0.42,-0.28,0.84,0.56,0.28); c.lineWidth=0.18; c.strokeStyle=CREAM; c.stroke(); c.lineWidth=0.05; c.strokeStyle=INK; c.stroke(); } },
+  flower(c){ for(let i=0;i<6;i++){ c.save(); c.rotate(i*Math.PI/3); c.beginPath(); c.ellipse(0,-0.48,0.22,0.36,0,0,7); fs(c); c.restore(); } c.beginPath(); c.arc(0,0,0.22,0,7); c.fillStyle='#e7b35a'; c.fill(); c.stroke(); },
+  bolt(c){ c.beginPath(); [[0.15,-0.9],[-0.45,0.1],[-0.05,0.1],[-0.2,0.9],[0.45,-0.15],[0.05,-0.15]].forEach((p,i)=>i?c.lineTo(...p):c.moveTo(...p)); c.closePath(); fs(c); },
+  smile(c){ c.beginPath(); c.arc(0,0,0.8,0,7); fs(c); c.beginPath(); c.arc(-0.28,-0.2,0.07,0,7); c.arc(0.28,-0.2,0.07,0,7); c.fillStyle=INK; c.fill(); c.beginPath(); c.arc(0,0.05,0.42,0.2,Math.PI-0.2); c.stroke(); },
+  lips(c){ c.beginPath(); c.moveTo(-0.85,0); c.bezierCurveTo(-0.5,-0.55,-0.15,-0.45,0,-0.25); c.bezierCurveTo(0.15,-0.45,0.5,-0.55,0.85,0); c.bezierCurveTo(0.45,0.6,-0.45,0.6,-0.85,0); c.fillStyle='#c4708a'; c.fill(); c.stroke(); line(c,[[-0.85,0],[0,0.08],[0.85,0]]); },
+  brush(c){ c.save(); c.rotate(-0.6); rr(c,-0.1,-0.1,0.2,1,0.05); fs(c); c.beginPath(); c.moveTo(-0.14,-0.1); c.quadraticCurveTo(-0.25,-0.6,0,-0.95); c.quadraticCurveTo(0.25,-0.6,0.14,-0.1); c.closePath(); c.fillStyle='#b86a4b'; c.fill(); c.stroke(); c.restore(); },
+};
+function fs(c){ c.fillStyle=CREAM; c.fill(); c.stroke(); }
+function line(c,pts){ c.beginPath(); pts.forEach((p,i)=>i?c.lineTo(...p):c.moveTo(...p)); c.stroke(); }
+function rr(c,x,y,w,h,r){ c.beginPath(); c.roundRect(x,y,w,h,r); }
+function qpath(c){ c.beginPath(); c.arc(0,-0.35,0.4,Math.PI*1.1,Math.PI*2.35); c.quadraticCurveTo(0,0.05,0,0.4); }
+FX.sticker.opt.choices = Object.keys(DOODLES);
+
+function drawDoodle(ctx, name, x, y, size, rot=0){
+  const fn = DOODLES[name] || DOODLES.star;
+  ctx.save(); ctx.translate(x,y); ctx.rotate(rot); ctx.scale(size,size);
+  ctx.lineJoin='round'; ctx.lineCap='round';
+  // white sticker border via shadow-ish outline: draw once fat and white, then real
+  ctx.save(); ctx.shadowColor='rgba(0,0,0,.25)'; ctx.shadowBlur=12/size*0.5; ctx.shadowOffsetY=3/size;
+  ctx.lineWidth=0.24; ctx.strokeStyle='#fff'; fn(ctx); ctx.restore();
+  ctx.lineWidth=0.07; ctx.strokeStyle=INK; fn(ctx);
+  ctx.restore();
+}
+
+// ---------- state ----------
+const vid = document.getElementById('vid');
+const out = document.getElementById('out'); const ctx = out.getContext('2d');
+const layer = new OffscreenCanvas(W,H); const lctx = layer.getContext('2d');
+const person = new OffscreenCanvas(W,H); const pctx = person.getContext('2d');
+let maskCanvas = null;
+let cues = JSON.parse(localStorage.getItem('ms_cues')||'[]');
+let cardImgs = [];
+let segmenter = null, segTried = false;
+let nextId = cues.reduce((m,c)=>Math.max(m,c.id+1),1);
+const status = (s)=>document.getElementById('status').textContent = s;
+const dur = ()=> vid.duration || 0;
+
+// ---------- easing ----------
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const easeOutBack = t=>{ const c1=1.70158,c3=c1+1; return 1+c3*Math.pow(t-1,3)+c1*Math.pow(t-1,2); };
+const easeInOut = t=> t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+function rand(seed){ let s = seed*9301+49297; return ()=>{ s=(s*9301+49297)%233280; return s/233280; }; }
+
+// ---------- segmentation (lazy, for background swap) ----------
+async function ensureSegmenter(){
+  if (segmenter || segTried) return segmenter; segTried = true;
+  try {
+    status('Loading person-cutout model…');
+    const m = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14');
+    const files = await m.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    segmenter = await m.ImageSegmenter.createFromOptions(files, {
+      baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite', delegate:'GPU' },
+      runningMode:'VIDEO', outputCategoryMask:false, outputConfidenceMasks:true });
+    status('Person-cutout ready.');
+  } catch(e){ console.warn(e); status('Cutout model unavailable — background swap will use a soft vignette instead.'); }
+  return segmenter;
+}
+let lastSegTs = -1;
+function updateMask(){
+  if (!segmenter || vid.readyState < 2) return false;
+  let ts = performance.now(); if (ts <= lastSegTs) ts = lastSegTs + 1; lastSegTs = ts;
+  const r = segmenter.segmentForVideo(vid, ts);
+  const m = r.confidenceMasks && r.confidenceMasks[0]; if (!m) return false;
+  const w=m.width,h=m.height, f=m.getAsFloat32Array();
+  if (!maskCanvas || maskCanvas.width!==w || maskCanvas.height!==h){ maskCanvas = new OffscreenCanvas(w,h); }
+  const mc = maskCanvas.getContext('2d'); const img = mc.createImageData(w,h);
+  for (let i=0;i<f.length;i++){ const a = clamp((f[i]-0.35)/0.4)*255; img.data[i*4+3]=a; }
+  mc.putImageData(img,0,0); r.close && r.close();
+  return true;
+}
+
+// ---------- draw helpers ----------
+function coverRect(sw,sh){ const s=Math.max(W/sw,H/sh); const w=sw*s,h=sh*s; return [(W-w)/2,(H-h)/2,w,h]; }
+function activeCues(t,type){ return cues.filter(c=>c.type===type && t>=c.start && t<c.end); }
+function prog(c,t){ return clamp((t-c.start)/Math.max(0.001,c.end-c.start)); }
+
+function drawVideoLayer(t){
+  lctx.save(); lctx.clearRect(0,0,W,H);
+  if (!vid.videoWidth){ lctx.fillStyle='#222'; lctx.fillRect(0,0,W,H); lctx.restore(); return; }
+  const rect = coverRect(vid.videoWidth, vid.videoHeight);
+  const bw = activeCues(t,'bw').length>0;
+  const bg = activeCues(t,'bgcolor').pop();
+  lctx.filter = bw ? 'grayscale(1) contrast(1.05)' : 'none';
+  lctx.drawImage(vid, ...rect);
+  if (bg){
+    // wipe-down reveal over first 0.22s, wipe-up exit over last 0.22s
+    const inT = clamp((t-bg.start)/0.22), outT = clamp((bg.end-t)/0.22);
+    const prevColor = cues.find(c=>c!==bg && c.type==='bgcolor' && Math.abs(c.end-bg.start)<0.05);
+    const cover = easeInOut(Math.min(inT, prevColor?1:inT, outT));
+    const nextColor = cues.find(c=>c!==bg && c.type==='bgcolor' && Math.abs(c.start-bg.end)<0.05);
+    const coverH = H * (nextColor ? easeInOut(inT) : cover);
+    lctx.filter='none';
+    if (prevColor && inT<1){ lctx.fillStyle=prevColor.opt; lctx.fillRect(0,0,W,H); }
+    lctx.fillStyle = bg.opt; lctx.fillRect(0,0,W,coverH);
+    // put the person back on top
+    if (segmenter && updateMask()){
+      pctx.clearRect(0,0,W,H); pctx.globalCompositeOperation='source-over';
+      pctx.filter = bw ? 'grayscale(1)' : 'none';
+      pctx.drawImage(vid, ...rect); pctx.filter='none';
+      pctx.globalCompositeOperation='destination-in'; pctx.drawImage(maskCanvas, ...rect);
+      pctx.globalCompositeOperation='source-over';
+      lctx.drawImage(person,0,0);
+    } else {
+      // fallback: keep a soft centre window of the original frame visible
+      pctx.clearRect(0,0,W,H); pctx.globalCompositeOperation='source-over'; pctx.drawImage(vid,...rect);
+      pctx.globalCompositeOperation='destination-in';
+      const g=pctx.createRadialGradient(W/2,H*0.48,W*0.18,W/2,H*0.48,W*0.48); g.addColorStop(0,'#000'); g.addColorStop(1,'rgba(0,0,0,0)');
+      pctx.fillStyle=g; pctx.fillRect(0,0,W,H); pctx.globalCompositeOperation='source-over';
+      lctx.drawImage(person,0,0);
+    }
+  }
+  lctx.restore();
+}
+
+function drawFrame(){
+  const t = vid.currentTime || 0;
+  drawVideoLayer(t);
+  // punch-in zoom (hard cut in, tiny drift, hard cut out — like a jump-cut)
+  const z = activeCues(t,'zoom').pop();
+  ctx.save(); ctx.fillStyle='#000'; ctx.fillRect(0,0,W,H);
+  if (z){ const s = (+z.opt||1.35) + 0.03*prog(z,t); const fy = H*0.32;
+    ctx.translate(W/2,fy); ctx.scale(s,s); ctx.translate(-W/2,-fy); }
+  ctx.drawImage(layer,0,0); ctx.restore();
+
+  for (const c of activeCues(t,'orbit')) drawOrbit(c,t);
+  for (const c of activeCues(t,'filmstrip')) drawFilmstrip(c,t);
+  for (const c of activeCues(t,'scatter')) drawScatter(c,t);
+  for (const c of activeCues(t,'sticker')) drawSticker(c,t);
+  for (const c of activeCues(t,'window')) drawWindow(c,t);
+  for (const c of activeCues(t,'bubble')) drawBubble(c,t);
+  for (const c of activeCues(t,'tap')) drawTap(c,t);
+  const cap = activeCues(t,'caption').pop(); if (cap) drawCaption(cap,t);
+}
+
+function drawCaption(c,t){
+  const a = clamp((t-c.start)/0.08) * clamp((c.end-t)/0.08);
+  ctx.save(); ctx.globalAlpha=a; ctx.font='120px "Nanum Pen Script", cursive'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.shadowColor='rgba(0,0,0,.45)'; ctx.shadowBlur=14; ctx.fillStyle='#fff';
+  ctx.fillText(c.opt, W/2, H*0.555); ctx.restore();
+}
+function drawSticker(c,t){
+  const p = clamp((t-c.start)/0.28), e = (c.end-t)<0.15 ? clamp((c.end-t)/0.15) : 1;
+  const s = 150*easeOutBack(p)*e; if (s<=0) return;
+  const bob = Math.sin((t-c.start)*5)*0.05;
+  drawDoodle(ctx, c.opt, W/2, H*0.66, s, bob);
+}
+function drawTap(c,t){
+  const p = prog(c,t); ctx.save(); ctx.strokeStyle='rgba(255,255,255,.9)'; ctx.fillStyle='rgba(255,255,255,.35)';
+  for (let i=0;i<3;i++){ const q = clamp(p*1.6 - i*0.25); if(q<=0) continue;
+    ctx.globalAlpha = 1-q; ctx.lineWidth=6; ctx.beginPath(); ctx.arc(W*0.62+i*60, H*0.72-i*40, 30+q*90, 0,7); ctx.fill(); ctx.stroke(); }
+  ctx.restore();
+}
+function drawBubble(c,t){
+  const p = easeOutBack(clamp((t-c.start)/0.3)); const e = clamp((c.end-t)/0.15);
+  ctx.save(); ctx.translate(W*0.32,H*0.64); ctx.scale(p*e,p*e); ctx.rotate(-0.06);
+  ctx.lineWidth=7; ctx.strokeStyle=INK; ctx.fillStyle=CREAM;
+  ctx.beginPath(); ctx.ellipse(0,0,230,120,0,0,7); ctx.moveTo(120,90); ctx.lineTo(180,170); ctx.lineTo(60,110); ctx.fill(); ctx.stroke();
+  ctx.fillStyle=INK; ctx.font='72px "Nanum Pen Script", cursive'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(c.opt,0,0);
+  ctx.restore();
+}
+function drawWindow(c,t){
+  const p = easeOutBack(clamp((t-c.start)/0.3)); const e = clamp((c.end-t)/0.2);
+  const txt = String(c.opt); const lead = Math.min(0.35,(c.end-c.start)*0.1); const n = Math.floor(clamp((t-c.start-lead)/Math.max(0.1,(c.end-c.start)*0.7))*txt.length);
+  ctx.save(); ctx.translate(W/2,H*0.66); ctx.scale(p*e,p*e);
+  ctx.shadowColor='rgba(0,0,0,.35)'; ctx.shadowBlur=30;
+  ctx.fillStyle='#faf8f5'; ctx.beginPath(); ctx.roundRect(-420,-150,840,300,22); ctx.fill(); ctx.shadowBlur=0;
+  ['#ff5f57','#febc2e','#28c840'].forEach((col,i)=>{ ctx.fillStyle=col; ctx.beginPath(); ctx.arc(-385+i*30,-118,9,0,7); ctx.fill(); });
+  ctx.strokeStyle='#ddd'; ctx.lineWidth=3; ctx.beginPath(); ctx.roundRect(-380,-80,760,190,14); ctx.stroke();
+  ctx.fillStyle='#2a2522'; ctx.font='34px Inter, sans-serif'; ctx.textBaseline='top';
+  wrap(ctx, txt.slice(0,n) + ((t*2|0)%2?'|':''), -355, -55, 710, 44);
+  ctx.restore();
+}
+function wrap(c,text,x,y,maxW,lh){ let lineS=''; for (const w of text.split(' ')){ const test=lineS?lineS+' '+w:w; if (c.measureText(test).width>maxW && lineS){ c.fillText(lineS,x,y); y+=lh; lineS=w; } else lineS=test; } c.fillText(lineS,x,y); }
+
+function cardAt(i){ return cardImgs.length ? cardImgs[i % cardImgs.length] : null; }
+function drawCard(img,x,y,w,rot,alpha=1){
+  const h = w*16/9; ctx.save(); ctx.globalAlpha=alpha; ctx.translate(x,y); ctx.rotate(rot);
+  ctx.shadowColor='rgba(0,0,0,.35)'; ctx.shadowBlur=12; ctx.fillStyle='#fff'; ctx.fillRect(-w/2-6,-h/2-6,w+12,h+12); ctx.shadowBlur=0;
+  if (img) { const s=Math.max(w/img.width,h/img.height); ctx.beginPath(); ctx.rect(-w/2,-h/2,w,h); ctx.clip(); ctx.drawImage(img,-img.width*s/2,-img.height*s/2,img.width*s,img.height*s); }
+  else { ctx.fillStyle='#ccc'; ctx.fillRect(-w/2,-h/2,w,h); }
+  ctx.restore();
+}
+function drawOrbit(c,t){
+  const p = prog(c,t), inn = easeOutBack(clamp((t-c.start)/0.35)), outT = clamp((c.end-t)/0.35);
+  const N=7, cx=W/2, cy=H*0.18, rx=W*0.42*inn, ry=H*0.05;
+  const items=[]; for (let i=0;i<N;i++){ const a = i/N*Math.PI*2 + (t-c.start)*1.6; items.push({i, a, z:Math.sin(a)}); }
+  items.sort((a,b)=>a.z-b.z);
+  for (const it of items){ const sc = 0.75+0.25*(it.z+1)/2;
+    const shrink = outT; // cards fly up and shrink on exit
+    drawCard(cardAt(it.i), cx+Math.cos(it.a)*rx, cy+Math.sin(it.a)*ry - (1-outT)*120, 110*sc*Math.max(0.15,shrink), Math.cos(it.a)*0.08, Math.max(0,outT)); }
+}
+function drawFilmstrip(c,t){
+  const inn = clamp((t-c.start)/0.3), outT = clamp((c.end-t)/0.3);
+  const w=170, gap=24, y = H*0.75 + (1-easeInOut(inn))*400 + (1-outT)*400;
+  const off = ((t-c.start)*160) % (w+gap);
+  for (let i=-1;i<9;i++) drawCard(cardAt(i+Math.floor((t-c.start)*160/(w+gap))), i*(w+gap)-off+w/2, y, w, 0);
+}
+function drawScatter(c,t){
+  const n = +c.opt||90, r = rand(c.id+1), names = Object.keys(DOODLES);
+  const shown = Math.floor(clamp((t-c.start)/((c.end-c.start)*0.75))*n);
+  const outT = clamp((c.end-t)/0.3);
+  for (let i=0;i<n;i++){
+    let x=r()*W, y=r()*H*0.85+H*0.05; const nm=names[Math.floor(r()*names.length)], rot=(r()-0.5)*0.8, sz=34+r()*30;
+    // keep the face/torso clear
+    const dx=(x-W/2)/(W*0.2), dy=(y-H*0.4)/(H*0.25); if (dx*dx+dy*dy<1) x = x<W/2 ? x-W*0.22 : x+W*0.22;
+    if (i>=shown) continue;
+    const born = c.start + (i/n)*(c.end-c.start)*0.75; const pop = easeOutBack(clamp((t-born)/0.2));
+    drawDoodle(ctx, nm, x, y, sz*pop*outT, rot);
+  }
+}
+
+// ---------- thumbnails for cards ----------
+async function makeThumbs(url){
+  const v = document.createElement('video'); v.src=url; v.muted=true; v.playsInline=true;
+  await new Promise(r=>v.addEventListener('loadeddata',r,{once:true}));
+  const out=[]; const n=8;
+  for (let i=0;i<n;i++){ v.currentTime = (i+0.5)/n*v.duration; await new Promise(r=>v.addEventListener('seeked',r,{once:true}));
+    const c=new OffscreenCanvas(180,320), x=c.getContext('2d'); const [rx,ry,rw,rh]=(()=>{const s=Math.max(180/v.videoWidth,320/v.videoHeight);const w=v.videoWidth*s,h=v.videoHeight*s;return[(180-w)/2,(320-h)/2,w,h];})();
+    x.drawImage(v,rx,ry,rw,rh); out.push(await createImageBitmap(c)); }
+  return out;
+}
+
+// ---------- UI ----------
+const fxBox = document.getElementById('fxButtons');
+for (const [k,f] of Object.entries(FX)){ if (k==='caption') continue;
+  const b=document.createElement('button'); b.textContent='+ '+f.label; b.onclick=()=>addCue(k); fxBox.appendChild(b); }
+function addCue(type, start=vid.currentTime||0, end, opt){
+  const f=FX[type]; const c={ id:nextId++, type, start:+start.toFixed(2), end:+(end ?? Math.min(dur()||999, start+f.dur)).toFixed(2), opt: opt ?? (f.opt?f.opt.def:null) };
+  cues.push(c); if (type==='bgcolor') ensureSegmenter(); renderCues(); return c;
+}
+function persist(){ localStorage.setItem('ms_cues', JSON.stringify(cues)); }
+function renderCues(){
+  cues.sort((a,b)=>a.start-b.start||a.type.localeCompare(b.type)); persist();
+  const tb=document.getElementById('cues'); tb.innerHTML='';
+  for (const c of cues){ const f=FX[c.type]; const tr=document.createElement('tr');
+    const optCell = !f.opt ? '' : f.opt.type==='select'
+      ? `<select data-k="opt">${f.opt.choices.map(o=>`<option ${o===c.opt?'selected':''}>${o}</option>`).join('')}</select>`
+      : `<input data-k="opt" type="${f.opt.type}" step="${f.opt.step||''}" value="${String(c.opt).replace(/"/g,'&quot;')}">`;
+    tr.innerHTML = `<td><span style="color:${f.color}">●</span> ${f.label}</td><td class="n"><input data-k="start" type="number" step="0.05" value="${c.start}"></td><td class="n"><input data-k="end" type="number" step="0.05" value="${c.end}"></td><td>${optCell}</td><td><button data-go>↦</button> <button data-del>✕</button></td>`;
+    tr.querySelectorAll('[data-k]').forEach(inp=>inp.onchange=()=>{ const k=inp.dataset.k; c[k] = (k==='start'||k==='end'||inp.type==='number') ? +inp.value : inp.value; renderCues(); });
+    tr.querySelector('[data-del]').onclick=()=>{ cues=cues.filter(x=>x!==c); renderCues(); };
+    tr.querySelector('[data-go]').onclick=()=>{ vid.currentTime=c.start+0.01; };
+    tb.appendChild(tr); }
+  renderTimeline();
+}
+function renderTimeline(){
+  const tl=document.getElementById('tl'); tl.querySelectorAll('.c').forEach(e=>e.remove()); const d=dur()||1;
+  const rows=Object.keys(FX);
+  for (const c of cues){ const e=document.createElement('div'); e.className='c'; e.style.left=(c.start/d*100)+'%'; e.style.width=Math.max(0.4,(c.end-c.start)/d*100)+'%';
+    e.style.top=(2+rows.indexOf(c.type)%4*9)+'px'; e.style.background=FX[c.type].color; e.title=FX[c.type].label; tl.appendChild(e); }
+}
+document.getElementById('tl').onclick=(e)=>{ const r=e.currentTarget.getBoundingClientRect(); vid.currentTime=(e.clientX-r.left)/r.width*dur(); };
+
+document.getElementById('file').onchange = async (e)=>{
+  const f=e.target.files[0]; if(!f) return; const url=URL.createObjectURL(f); vid.src=url;
+  await new Promise(r=>vid.addEventListener('loadedmetadata',r,{once:true}));
+  status(`Loaded ${f.name} · ${vid.duration.toFixed(1)}s`); renderCues();
+  if (!cardImgs.length) { try { cardImgs = await makeThumbs(url); } catch(err){ console.warn(err); } }
+  if (cues.some(c=>c.type==='bgcolor')) ensureSegmenter();
+};
+document.getElementById('cardFiles').onchange = async (e)=>{
+  cardImgs = await Promise.all([...e.target.files].map(f=>createImageBitmap(f))); status(`${cardImgs.length} card images loaded.`);
+};
+const playBtn=document.getElementById('play');
+playBtn.onclick=()=>{ vid.paused?vid.play():vid.pause(); };
+vid.onplay=()=>playBtn.textContent='❚❚ Pause'; vid.onpause=()=>playBtn.textContent='▶︎ Play';
+document.getElementById('seek').oninput=(e)=>{ vid.currentTime=e.target.value/1000*dur(); };
+document.addEventListener('keydown',(e)=>{
+  if (e.target.matches('input,textarea,select')) return;
+  if (e.code==='Space'){ e.preventDefault(); playBtn.click(); }
+  if (e.key==='t' || e.key==='T') tapNext();
+});
+
+// captions
+let tapWords=null, tapIdx=0;
+function words(){ return document.getElementById('script').value.split(/\s+/).filter(Boolean); }
+document.getElementById('clearCaps').onclick=()=>{ cues=cues.filter(c=>c.type!=='caption'); renderCues(); };
+document.getElementById('spread').onclick=()=>{
+  const ws=words(); if(!ws.length||!dur()) return; cues=cues.filter(c=>c.type!=='caption');
+  const step=dur()/ws.length; ws.forEach((w,i)=>addCue('caption', i*step, (i+1)*step, w));
+};
+document.getElementById('tapTime').onclick=()=>{
+  tapWords=words(); if(!tapWords.length) return; tapIdx=0; cues=cues.filter(c=>c.type!=='caption'); renderCues();
+  vid.currentTime=0; vid.play(); document.getElementById('tapHint').textContent=`Press T on: "${tapWords[0]}"`;
+};
+function tapNext(){
+  if (!tapWords) return; const now=vid.currentTime;
+  const prev=cues.filter(c=>c.type==='caption').pop(); if (prev && prev.end>now) prev.end=+now.toFixed(2);
+  addCue('caption', now, Math.min(dur(), now+0.6), tapWords[tapIdx]); tapIdx++;
+  const hint=document.getElementById('tapHint');
+  if (tapIdx>=tapWords.length){ tapWords=null; hint.textContent='Captions timed ✓'; } else hint.textContent=`Next: "${tapWords[tapIdx]}"`;
+}
+
+// auto-build: lay out the reel's sequence of transitions over the clip
+document.getElementById('demo').onclick=()=>{
+  const d=dur(); if(!d){ status('Load a video first.'); return; }
+  cues=cues.filter(c=>c.type==='caption'); const u=d/72; // the reference reel is ~72s; scale its rhythm to this clip
+  const at=(s)=>s*u;
+  [[2.5,1.2],[13,1.0],[38,1.0],[55,1.1]].forEach(([s,l])=>addCue('zoom',at(s),at(s)+l*u));
+  addCue('orbit',at(0),at(4)); addCue('orbit',at(26),at(30));
+  [['bulb',8],['link',16],['brain',20],['play',34],['picture',41],['heart',43],['leaf',47],['cursor',51],['rainbow',53],['question',33]].forEach(([n,s])=>addCue('sticker',at(s),at(s+2.2),n));
+  addCue('window',at(22),at(26));
+  addCue('tap',at(51.5),at(52.3));
+  addCue('bw',at(52.3),at(54.5));
+  [['#d9708a',43.5],['#7598c4',45],['#8e6fb0',46.2],['#c66a45',47.3]].forEach(([col,s],i,arr)=>addCue('bgcolor',at(s),at(arr[i+1]?arr[i+1][1]:49),col));
+  addCue('filmstrip',at(35),at(40));
+  addCue('scatter',at(58),at(64),90);
+  addCue('bubble',at(65),at(68),'doodle');
+  renderCues(); status('Reel look applied — tweak timings in the cue list.');
+};
+
+// project save/load
+document.getElementById('saveP').onclick=()=>{
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify({cues},null,1)],{type:'application/json'})); a.download='motion-project.json'; a.click();
+};
+document.getElementById('loadP').onchange=async(e)=>{ const f=e.target.files[0]; if(!f) return; const j=JSON.parse(await f.text()); cues=j.cues||[]; nextId=cues.reduce((m,c)=>Math.max(m,c.id+1),1); renderCues(); };
+
+// export
+let audioCtx, audioDest;
+document.getElementById('export').onclick=async()=>{
+  if(!dur()){ status('Load a video first.'); return; }
+  if (cues.some(c=>c.type==='bgcolor')) await ensureSegmenter();
+  const stream = out.captureStream(30);
+  try { if(!audioCtx){ audioCtx=new AudioContext(); const src=audioCtx.createMediaElementSource(vid); audioDest=audioCtx.createMediaStreamDestination(); src.connect(audioDest); src.connect(audioCtx.destination); }
+    audioDest.stream.getAudioTracks().forEach(tr=>stream.addTrack(tr)); } catch(e){ console.warn('no audio', e); }
+  const mime = ['video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+  const rec = new MediaRecorder(stream,{mimeType:mime, videoBitsPerSecond:12e6}); const chunks=[];
+  rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  rec.onstop=()=>{ const blob=new Blob(chunks,{type:mime}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='reel.'+(mime.includes('mp4')?'mp4':'webm'); a.click(); status('Export finished ✓'); };
+  vid.pause(); vid.currentTime=0; await new Promise(r=>vid.addEventListener('seeked',r,{once:true}));
+  rec.start(250); status('Recording… (plays through once in real time)'); await vid.play();
+  vid.addEventListener('ended',()=>rec.stop(),{once:true});
+};
+
+// loop
+function tick(){ drawFrame(); const d=dur(); if(d){ document.getElementById('seek').value=vid.currentTime/d*1000; document.getElementById('ph').style.left=(vid.currentTime/d*100)+'%'; }
+  document.getElementById('time').textContent=(vid.currentTime||0).toFixed(2)+'s'; requestAnimationFrame(tick); }
+renderCues(); document.fonts.load('120px "Nanum Pen Script"').finally(tick);
+window.__ms = { addCue, get cues(){return cues;}, vid, DOODLES };
+</script>
+</body>
+</html>
