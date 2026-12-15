@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Makeover reel overlay</title>
+<style>html,body{margin:0;background:transparent}canvas{display:block}</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<!-- render.py injects: @font-face for Poppins, ../doodles.js, then calls setup(cfg) and renderAt(t) per frame -->
+<script>
+const W = 1080, H = 1920;
+const GOLD = '#D4B478';
+let ctx, CFG, THUMBS = [], PAL;
+
+const clamp = (v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const easeOutBack = t=>{ const c1=1.70158,c3=c1+1; return 1+c3*Math.pow(t-1,3)+c1*Math.pow(t-1,2); };
+const easeOutCubic = t=>1-Math.pow(1-t,3);
+const easeInOut = t=> t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+function rand(seed){ let s=seed; return ()=>{ s=(s*9301+49297)%233280; return s/233280; }; }
+
+// ---------------- timeline (24.0 s template, hard-cut sections fixed) ----------------
+// Sections: open 0–2 · before 2–4.5 · grids 4.5–10, 10–15, 15–20 · reveal 20–24
+const T = { open:[0,2], before:[2,4.5], g1:[4.5,10], g2:[10,15], g3:[15,20], reveal:[20,24] };
+
+async function setup(cfg){
+  CFG = cfg; PAL = window.MSDoodles.PALETTES.ligia;
+  ctx = document.getElementById('c').getContext('2d');
+  THUMBS = await Promise.all((cfg.thumbs||[]).map(src=>new Promise((res)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>res(null); i.src=src; })));
+  await document.fonts.load('700 80px Poppins'); await document.fonts.load('500 60px Poppins');
+  return true;
+}
+const on = k => CFG.transitions[k] !== false;
+
+function renderAt(t){
+  ctx.clearRect(0,0,W,H);
+  const capY = CFG.caption_y;
+
+  // 0:00–0:02 — caption static from frame 0 (never animated), gold sparkles pop beside the face
+  if (t < T.open[1]){
+    if (on('open_sparkles')) [[0.40,0.20,0.27,62],[0.70,0.80,0.22,50],[1.00,0.17,0.40,42]].forEach(([at,x,y,s],i)=>{
+      const p = clamp((t-at)/0.25); if (p>0) window.MSDoodles.drawDoodle(ctx,'sparkle',x*W,y*H,s*easeOutBack(p),Math.sin(t*3+i)*0.15,PAL); });
+    staticCaption(CFG.text.open, capY.open);
+  }
+  // 0:02–0:04.5 — BEFORE (B&W + punch-in are in the base video); race-style caption
+  else if (t < T.before[1]){
+    raceCaption(CFG.text.before, null, t - T.before[0] - 0.15, capY.before);
+  }
+  // 0:04.5–0:20 — montage, no text. Doodle sticker pops where the four cells meet
+  else if (t < T.reveal[0]){
+    if (on('tap_ripples') && t < T.g1[0]+0.6) ripples(t - T.g1[0]);
+    if (on('grid_stickers')){
+      const stickers = CFG.grid_stickers || ['brush','sparkle','lips'];
+      [T.g1,T.g2,T.g3].forEach((g,i)=>{ const lt=t-g[0]-0.1, life=1.6; if (lt<0||lt>life) return;
+        const s = 120*easeOutBack(clamp(lt/0.28))*(lt>life-0.18?clamp((life-lt)/0.18):1);
+        window.MSDoodles.drawDoodle(ctx, stickers[i], W/2, H/2, s, Math.sin(lt*5)*0.08, PAL); });
+    }
+  }
+  // 0:20–0:24 — reveal: cards orbit her head, doodles scatter down the edges, end card races in
+  else {
+    const lt = t - T.reveal[0];
+    if (on('reveal_scatter')) scatter(lt);
+    if (on('reveal_orbit')) orbit(lt);
+    raceCaption(CFG.text.end_main, CFG.text.end_sub, lt - 0.2, capY.end, true);
+  }
+
+  // colour-panel wipes over the hard cuts between grids and into the reveal (reel's background-swap wipe)
+  if (on('wipes')) [[T.g2[0],PAL.blush],[T.g3[0],GOLD],[T.reveal[0],PAL.rose]].forEach(([cut,col])=>{
+    const d=0.16, lt=t-(cut-d); if (lt<0||lt>2*d) return;
+    ctx.fillStyle=col;
+    if (lt<d){ const h=H*easeInOut(lt/d); ctx.fillRect(0,0,W,h); }           // panel drops down over the old shot
+    else     { const y=H*easeInOut((lt-d)/d); ctx.fillRect(0,y,W,H-y); }      // …and slides off, uncovering the new one
+  });
+}
+
+// ---------------- captions (white Poppins, subtle shadow, Title Case) ----------------
+function shadowOn(c){ c.shadowColor='rgba(0,0,0,.45)'; c.shadowBlur=14; c.shadowOffsetY=3; }
+function staticCaption(text,y){
+  ctx.save(); shadowOn(ctx); ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  fitFont(text,700,84); ctx.fillText(text,W/2,y*H); ctx.restore();
+}
+function fitFont(text,weight,size){ ctx.font=`${weight} ${size}px Poppins`; while (ctx.measureText(text).width>W*0.88 && size>30){ size-=2; ctx.font=`${weight} ${size}px Poppins`; } return size; }
+
+// Race style: words fly in from the LEFT in reading order, lean forward with a ghost trail and white
+// speed lines, then snap into place. Each later word starts from behind the word before it.
+function raceCaption(main, sub, lt, y, underline=false){
+  if (lt < 0) return;
+  const lines = [{text:main, weight:700, size:84, y:y*H}];
+  if (sub) lines.push({text:sub, weight:500, size:60, y:y*H+92});
+  let k = 0, lastLand = 0;
+  for (const L of lines){
+    L.size = fitFont(L.text, L.weight, L.size);
+    const words = L.text.split(' '), space = ctx.measureText(' ').width;
+    const widths = words.map(w=>ctx.measureText(w).width);
+    let x = W/2 - (widths.reduce((a,b)=>a+b,0) + space*(words.length-1))/2;
+    let prevX = -200;
+    words.forEach((w,i)=>{
+      const start = k*0.11, dur = 0.30, p = clamp((lt-start)/dur); k++; lastLand = start+dur;
+      const target = x; x += widths[i] + space;
+      if (p<=0) { prevX = target; return; }
+      const from = i===0 ? -widths[i]-60 : prevX - widths[i]*0.5;        // emerge from behind previous word
+      const e = easeOutCubic(p), cx = from + (target-from)*e;
+      const snap = p>=1 ? Math.max(0, 1-(lt-start-dur)/0.12) : 0;          // tiny settle wobble after landing
+      const lean = p<1 ? -0.38*(1-e) : -0.06*snap;
+      ctx.save(); ctx.font = `${L.weight} ${L.size}px Poppins`; ctx.textBaseline='middle'; ctx.textAlign='left';
+      if (p<1){
+        // speed lines
+        ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.lineWidth=4; ctx.lineCap='round';
+        for (let s=0;s<3;s++){ const ly=L.y-L.size*0.25+s*L.size*0.25, len=120*(1-e)+30; ctx.globalAlpha=0.8*(1-e);
+          ctx.beginPath(); ctx.moveTo(cx-20-len-s*25, ly); ctx.lineTo(cx-20-s*25, ly); ctx.stroke(); }
+        // ghost trail
+        for (let g=3; g>=1; g--){ ctx.globalAlpha=0.16*g*(1-e); drawWord(w, cx-g*38*(1-e), L.y, lean); }
+      }
+      ctx.globalAlpha=1; shadowOn(ctx); drawWord(w, cx, L.y, lean); ctx.restore();
+      prevX = target;
+    });
+    // gold underline sweeps under the second line after it lands
+    if (underline && L === lines[lines.length-1] && sub){
+      const up = easeOutCubic(clamp((lt-lastLand-0.05)/0.35)); if (up>0){
+        ctx.font = `${L.weight} ${L.size}px Poppins`; const tw = ctx.measureText(L.text).width;
+        ctx.save(); shadowOn(ctx); ctx.fillStyle=GOLD; ctx.fillRect(W/2-tw/2, L.y+L.size*0.62, tw*up, 7); ctx.restore(); }
+    }
+  }
+}
+function drawWord(w,x,y,lean){ ctx.save(); ctx.translate(x,y); ctx.transform(1,0,lean,1,0,0); ctx.fillStyle='#fff'; ctx.fillText(w,0,0); ctx.restore(); }
+
+// ---------------- reveal effects ----------------
+function card(img,x,y,w,rot,alpha){
+  const h=w*16/9; ctx.save(); ctx.globalAlpha=alpha; ctx.translate(x,y); ctx.rotate(rot);
+  ctx.shadowColor='rgba(0,0,0,.35)'; ctx.shadowBlur=12; ctx.fillStyle='#fff'; ctx.fillRect(-w/2-6,-h/2-6,w+12,h+12); ctx.shadowBlur=0;
+  if (img){ const s=Math.max(w/img.width,h/img.height); ctx.beginPath(); ctx.rect(-w/2,-h/2,w,h); ctx.clip(); ctx.drawImage(img,-img.width*s/2,-img.height*s/2,img.width*s,img.height*s); }
+  else { ctx.fillStyle='#ddd'; ctx.fillRect(-w/2,-h/2,w,h); }
+  ctx.restore();
+}
+// the 12 montage moments circle above her head, then fly up and away (0:20.15–0:22.2)
+function orbit(lt){
+  const a0=0.15, a1=2.2; if (lt<a0 || lt>a1) return;
+  const inn = easeOutBack(clamp((lt-a0)/0.35)), outT = clamp((a1-lt)/0.4);
+  const N = Math.max(6, Math.min(12, THUMBS.length||8)), cx=W/2, cy=H*CFG.orbit_y, rx=W*0.40*inn, ry=H*0.045;
+  const items=[]; for (let i=0;i<N;i++){ const a=i/N*Math.PI*2+lt*1.7; items.push({i,a,z:Math.sin(a)}); }
+  items.sort((p,q)=>p.z-q.z);
+  for (const it of items){ const sc=0.72+0.28*(it.z+1)/2;
+    card(THUMBS[it.i % (THUMBS.length||1)], cx+Math.cos(it.a)*rx, cy+Math.sin(it.a)*ry-(1-outT)*260, 96*sc, Math.cos(it.a)*0.08, outT); }
+}
+// doodles pop in down both side margins, clear of her face and the end card text
+function scatter(lt){
+  const names = CFG.scatter_doodles || ['sparkle','heart','lips','brush','star','flower','smile','sparkle'];
+  const r = rand(7), n = 22;
+  for (let i=0;i<n;i++){
+    const side = i%2 ? 1 : -1, x = W/2 + side*(W*0.36 + r()*W*0.1), y = H*(0.08 + r()*0.86);
+    const nm = names[Math.floor(r()*names.length)], rot=(r()-0.5)*0.7, sz=30+r()*20;
+    const born = 0.35 + i*0.06; const p = clamp((lt-born)/0.22); if (p<=0) continue;
+    window.MSDoodles.drawDoodle(ctx, nm, x, y, sz*easeOutBack(p), rot + Math.sin(lt*2+i)*0.06, PAL);
+  }
+}
+function ripples(lt){
+  ctx.save(); ctx.strokeStyle='rgba(255,255,255,.9)'; ctx.fillStyle='rgba(255,255,255,.3)'; ctx.lineWidth=6;
+  for (let i=0;i<3;i++){ const q=clamp(lt*2.2-i*0.25); if (q<=0||q>=1) continue; ctx.globalAlpha=1-q;
+    ctx.beginPath(); ctx.arc(W/2, H/2, 30+q*140, 0, 7); ctx.fill(); ctx.stroke(); }
+  ctx.restore();
+}
+</script>
+</body>
+</html>
