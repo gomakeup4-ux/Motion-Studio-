@@ -149,6 +149,7 @@ function scatter(lt){
   for (let i=0;i<n;i++){
     const side = i%2 ? 1 : -1, x = W/2 + side*(W*0.36 + r()*W*0.1), y = H*(0.08 + r()*0.86);
     const nm = names[Math.floor(r()*names.length)], rot=(r()-0.5)*0.7, sz=30+r()*20;
+    const cy = CFG.caption_y.end; if (y > H*(cy-0.06) && y < H*(cy+0.1)) continue;   // keep the end card text clear
     const born = 0.35 + i*0.06; const p = clamp((lt-born)/0.22); if (p<=0) continue;
     window.MSDoodles.drawDoodle(ctx, nm, x, y, sz*easeOutBack(p), rot + Math.sin(lt*2+i)*0.06, PAL);
   }
